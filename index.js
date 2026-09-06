@@ -1,11 +1,12 @@
-const { WebUntisAuth } = require('webuntis');
+const { WebUntis } = require('webuntis');
 const { Client } = require('@notionhq/client');
 
 const notion = new Client({ auth: process.env.NOTION_TOKEN });
 const databaseId = process.env.NOTION_DATABASE_ID;
 
 async function sync() {
-  const untis = new WebUntisAuth(
+  // Korrekte Initialisierung laut WebUntis Dokumentation
+  const untis = new WebUntis(
     process.env.UNTIS_SCHOOL,
     process.env.UNTIS_USER,
     process.env.UNTIS_PASSWORD,
@@ -16,11 +17,11 @@ async function sync() {
     await untis.login();
     console.log('Erfolgreich bei WebUntis eingeloggt.');
 
+    // Holt den Stundenplan für heute (kann bei Bedarf angepasst werden)
     const timetables = await untis.getOwnTimetableForToday();
     
     for (const period of timetables) {
       const startTime = String(period.startTime).padStart(4, '0');
-      const endTime = String(period.endTime).padStart(4, '0');
       const dateStr = String(period.date);
       
       const formattedDate = `${dateStr.substring(0, 4)}-${dateStr.substring(4, 6)}-${dateStr.substring(6, 8)}`;
