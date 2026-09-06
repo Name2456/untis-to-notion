@@ -30,14 +30,12 @@ function detectTypes(period) {
     return types;
   }
 
-  // Versuche, aus den Textfeldern den Änderungstyp zu erkennen
   const text = `${period.substText || ''} ${period.info || ''} ${period.lsttext || ''}`.toLowerCase();
 
   if (text.includes('raum')) types.push('Raumwechsel');
   if (text.includes('vertret') || text.includes('lehrer')) types.push('Lehreränderung');
   if (text.includes('ersatz')) types.push('Ersatz');
 
-  // Wenn kein spezifischer Typ erkannt wurde: generische Vertretung
   if (types.length === 0) types.push('Vertretung');
 
   return types;
@@ -49,6 +47,37 @@ function buildNote(period) {
   if (period.lsttext) parts.push(period.lsttext);
   if (period.info) parts.push(period.info);
   return parts.join(' | ');
+}
+
+// --- Notion: Alle Einträge löschen ---
+
+async function deleteAllPages() {
+  console.log('Lösche existierende Einträge...');
+  let hasMore = true;
+  let cursor = undefined;
+  let count = 0;
+
+  while (hasMore) {
+    const res = await notion.databases.query({
+      database_id: databaseId,
+      start_cursor: cursor,
+      page_size: 100,
+    });
+
+    for (const page of res.results) {
+      try {
+        await notion.pages.update({ page_id: page.id, archived: true });
+        count++;
+      } catch (err) {
+        console.error(`Konnte Seite ${page.id} nicht archivieren:`, err.message);
+      }
+    }
+
+    hasMore = res.has_more;
+    cursor = res.next_cursor;
+  }
+
+  console.log(`${count} existierende Einträge gelöscht.`);
 }
 
 // --- Notion: Schema-Management ---
@@ -100,41 +129,6 @@ async function ensureSelectOptions(propertyName, names) {
     console.error(`Konnte Select-Optionen für "${propertyName}" nicht aktualisieren:`, err.message);
     failedSelectProps.add(propertyName);
   }
-}
-
-// --- Notion: Deduplizierung ---
-
-async function queryExistingEntries() {
-  const existing = new Map();
-
-  try {
-    let hasMore = true;
-    let cursor = undefined;
-
-    while (hasMore) {
-      const res = await notion.databases.query({
-        database_id: databaseId,
-        start_cursor: cursor,
-        page_size: 100,
-      });
-
-      for (const page of res.results) {
-        const prop = page.properties['Untis ID'];
-        if (prop?.rich_text?.length > 0 && prop.rich_text[0].plain_text) {
-          existing.set(prop.rich_text[0].plain_text, page.id);
-        }
-      }
-
-      hasMore = res.has_more;
-      cursor = res.next_cursor;
-    }
-
-    console.log(`${existing.size} existierende Einträge gefunden.`);
-  } catch (err) {
-    console.error('Konnte existierende Einträge nicht abfragen:', err.message);
-  }
-
-  return existing;
 }
 
 // --- Notion: Page Properties bauen ---
@@ -193,6 +187,9 @@ async function sync() {
     await untis.login();
     console.log('Erfolgreich bei WebUntis eingeloggt.');
 
+    // Alle existierenden Einträge löschen vor dem Sync
+    await deleteAllPages();
+
     const startDate = new Date();
     const endDate = new Date();
     endDate.setDate(startDate.getDate() + 7);
@@ -243,23 +240,13 @@ async function sync() {
     await ensureSelectOptions('Lehrer', [...teacherNames]);
     await ensureSelectOptions('Raum', [...roomNames]);
 
-    // Existierende Einträge für Deduplizierung abfragen
-    const existing = await queryExistingEntries();
-
-    let created = 0, updated = 0, errors = 0;
+    let created = 0, errors = 0;
 
     for (const period of changes) {
       try {
         const props = buildProperties(period);
-        const existingPageId = existing.get(String(period.id));
-
-        if (existingPageId) {
-          await notion.pages.update({ page_id: existingPageId, properties: props });
-          updated++;
-        } else {
-          await notion.pages.create({ parent: { database_id: databaseId }, properties: props });
-          created++;
-        }
+        await notion.pages.create({ parent: { database_id: databaseId }, properties: props });
+        created++;
 
         // Rate Limiting (~3 req/s)
         await new Promise(r => setTimeout(r, 350));
@@ -269,7 +256,7 @@ async function sync() {
       }
     }
 
-    console.log(`\nSync abgeschlossen: ${created} neu, ${updated} aktualisiert, ${errors} Fehler.`);
+    console.log(`\nSync abgeschlossen: ${created} neu, ${errors} Fehler.`);
   } catch (error) {
     console.error('Fehler bei der Synchronisation:', error);
     process.exit(1);
