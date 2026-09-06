@@ -5,7 +5,6 @@ const notion = new Client({ auth: process.env.NOTION_TOKEN });
 const databaseId = process.env.NOTION_DATABASE_ID;
 
 async function sync() {
-  // Korrekte Initialisierung laut WebUntis Dokumentation
   const untis = new WebUntis(
     process.env.UNTIS_SCHOOL,
     process.env.UNTIS_USER,
@@ -17,15 +16,28 @@ async function sync() {
     await untis.login();
     console.log('Erfolgreich bei WebUntis eingeloggt.');
 
-    // Holt den Stundenplan für heute (kann bei Bedarf angepasst werden)
-    const timetables = await untis.getOwnTimetableForToday();
+    // Definition des Zeitraums für die letzte Woche (Beispiel: 31.08.2026 bis 04.09.2026)
+    // Format für WebUntis: Date-Objekte
+    const startDate = new Date('2026-08-31');
+    const endDate = new Date('2026-09-04');
+
+    console.log(`Rufe Stundenplan ab von ${startDate.toISOString().split('T')[0]} bis ${endDate.toISOString().split('T')[0]}...`);
+    const timetables = await untis.getOwnTimetableForRange(startDate, endDate);
     
+    console.log(`${timetables.length} Einträge von WebUntis erhalten.`);
+
     for (const period of timetables) {
       const startTime = String(period.startTime).padStart(4, '0');
-      const dateStr = String(period.date);
+      const dateStr = String(period.date); // Format YYYYMMDD
       
       const formattedDate = `${dateStr.substring(0, 4)}-${dateStr.substring(4, 6)}-${dateStr.substring(6, 8)}`;
-      const subject = period.su && period.su[0] ? period.su[0].longName : 'Unterricht';
+      
+      // Prüfen, ob es sich um Unterrichtsausfall handelt (WebUntis flaggt das oft über 'code' oder Status)
+      let subject = period.su && period.su[0] ? period.su[0].longName : 'Unterricht';
+      if (period.code === 'cancelled' || period.stat === 'cancelled') {
+        subject = '[ENTFALL] ' + subject;
+      }
+
       const teacher = period.te && period.te[0] ? period.te[0].name : '';
       const room = period.ro && period.ro[0] ? period.ro[0].name : '';
 
@@ -48,7 +60,7 @@ async function sync() {
       });
     }
 
-    console.log('Stundenplan erfolgreich synchronisiert!');
+    console.log('Stundenplan der letzten Woche erfolgreich in Notion synchronisiert!');
     await untis.logout();
   } catch (error) {
     console.error('Fehler bei der Synchronisation:', error);
