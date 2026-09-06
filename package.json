@@ -1,0 +1,10 @@
+{
+  "name": "untis-to-notion",
+  "version": "1.0.0",
+  "description": "Sync WebUntis to Notion",
+  "main": "index.js",
+  "dependencies": {
+    "@notionhq/client": "^2.2.15",
+    "webuntis": "^2.3.0"
+  }
+}
