@@ -5,6 +5,6 @@
   "main": "index.js",
   "dependencies": {
     "@notionhq/client": "^2.2.15",
-    "webuntis": "getTimetableV3"
+    "webuntis": "^2.0.0"
   }
 }
