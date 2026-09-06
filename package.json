@@ -1,8 +1,11 @@
 {
   "name": "untis-to-notion",
-  "version": "1.0.0",
-  "description": "Sync WebUntis to Notion",
+  "version": "2.0.0",
+  "description": "Sync WebUntis substitution data to a Notion database",
   "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
   "dependencies": {
     "@notionhq/client": "^2.2.15",
     "webuntis": "^2.0.0"
