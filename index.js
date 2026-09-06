@@ -29,7 +29,7 @@ async function sync() {
       console.log('Hinweis: Konnte Range nicht laden.');
     }
     
-    console.log(`${timetables.length} Gesamteinträge von WebUntis erhalten. Filtere nach Änderungen...`);
+    console.log(`${timetables.length} Gesamteinträge erhalten. Filtere nach Änderungen...`);
 
     for (const period of timetables) {
       const isCancelled = period.code === 'cancelled' || period.stat === 'cancelled';
@@ -49,23 +49,28 @@ async function sync() {
       const formattedDate = `${dateStr.substring(0, 4)}-${dateStr.substring(4, 6)}-${dateStr.substring(6, 8)}`;
       
       let subject = 'Unterricht';
-      if (period.su && period.su[0] && (period.su[0].longName || period.su[0].name)) {
-        subject = period.su[0].longName || period.su[0].name;
+      if (period.su && period.su[0]) {
+        subject = period.su[0].longName || period.su[0].name || 'Unterricht';
       }
 
-      let statusType = 'Änderung';
+      // Wir sammeln alle passenden Typen in einer Liste für das Multi-select Feld
+      let typesList = [];
       if (isCancelled) {
-        subject = '[ENTFALL] ' + subject;
-        statusType = 'Entfall';
-      } else if (hasSubstText || isIrregular) {
-        subject = '[VERTRETUNG] ' + subject;
-        statusType = 'Vertretung';
+        typesList.push({ name: 'Entfall' });
+      } else {
+        // Wenn es nicht entfällt, aber geändert ist, schauen wir, was zutrifft
+        typesList.push({ name: 'Vertretung' });
+        
+        // Optional: Falls du im WebUntis-Text Hinweise auf Raumwechsel oder Lehreränderung findest,
+        // kannst du das hier verfeinern. Standardmäßig setzen wir es als Vertretung/Änderung.
+        if (period.ro && period.ro.length > 0) {
+          // Beispiel: Wenn ein Raum zugewiesen ist
+          // typesList.push({ name: 'Raumwechsel' });
+        }
       }
 
       const teacher = period.te && period.te[0] ? period.te[0].name : '';
       const room = period.ro && period.ro[0] ? period.ro[0].name : '';
-      
-      // Hier holen wir den Vertretungstext / die Notiz der Lehrer ab (falls vorhanden)
       const note = period.lsttext || '';
 
       await notion.pages.create({
@@ -78,25 +83,23 @@ async function sync() {
             date: { start: `${formattedDate}T${hours}:${minutes}:00` }
           },
           Lehrer: {
-            rich_text: [{ text: { content: teacher } }]
+            select: teacher ? { name: teacher } : null
           },
           Raum: {
-            rich_text: [{ text: { content: room } }]
+            select: room ? { name: room } : null
           },
-          // Falls du die Spalten in Notion angelegt hast, werden sie hierbefüllt:
-          ...(databaseId && {
-            "Notiz / Info": {
-              rich_text: [{ text: { content: note } }]
-            },
-            "Typ": {
-              select: { name: statusType }
-            }
-          })
+          "Notiz / Info": {
+            rich_text: [{ text: { content: note } }]
+          },
+          // Hier übergeben wir das Ganze als Multi-select (Mehrfachauswahl)
+          "Typ": {
+            multi_select: typesList
+          }
         }
       });
     }
 
-    console.log('Alle Attribute und Änderungen erfolgreich synchronisiert!');
+    console.log('Multi-select Synchronisation erfolgreich abgeschlossen!');
     await untis.logout();
   } catch (error) {
     console.error('Fehler bei der Synchronisation:', error);
