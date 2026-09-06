@@ -16,7 +16,6 @@ async function sync() {
     await untis.login();
     console.log('Erfolgreich bei WebUntis eingeloggt.');
 
-    // Wir fragen exakt die Tage ab, an denen du Schule hattest: 02.09.2026 bis 04.09.2026
     const startDate = new Date('2026-09-02');
     const endDate = new Date('2026-09-04');
 
@@ -26,18 +25,22 @@ async function sync() {
     try {
       timetables = await untis.getOwnTimetableForRange(startDate, endDate);
     } catch (e) {
-      console.log('Hinweis: Konnte Range nicht komplett laden, versuche alternative Methode oder der Zeitraum ist leer.');
+      console.log('Hinweis: Konnte Range nicht komplett laden.');
     }
     
     console.log(`${timetables.length} Einträge von WebUntis erhalten.`);
 
     for (const period of timetables) {
       const startTime = String(period.startTime).padStart(4, '0');
-      const dateStr = String(period.date); // Format YYYYMMDD
-      
+      const dateStr = String(period.date);
       const formattedDate = `${dateStr.substring(0, 4)}-${dateStr.substring(4, 6)}-${dateStr.substring(6, 8)}`;
       
-      let subject = period.su && period.su[0] ? period.su[0].longName : 'Unterricht';
+      // Sicherer Fallback, falls kein Fachname existiert
+      let subject = 'Unterricht';
+      if (period.su && period.su[0] && (period.su[0].longName || period.su[0].name)) {
+        subject = period.su[0].longName || period.su[0].name;
+      }
+      
       if (period.code === 'cancelled' || period.stat === 'cancelled') {
         subject = '[ENTFALL] ' + subject;
       }
