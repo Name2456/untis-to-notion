@@ -2,7 +2,7 @@ name: Sync WebUntis to Notion
 
 on:
   schedule:
-    - cron: '0 6 * * *' # Läuft jeden Tag um 6:00 Uhr morgens UTC
+    - cron: '0 4,5,6 * * 1-5' # Läuft Mo-Fr um 4:00, 5:00 und 6:00 UTC (entspricht 6:00, 7:00, 8:00 Uhr Sommerzeit in DE)
   workflow_dispatch:
 
 jobs:
