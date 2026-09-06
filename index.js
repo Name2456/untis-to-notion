@@ -16,11 +16,13 @@ async function sync() {
     await untis.login();
     console.log('Erfolgreich bei WebUntis eingeloggt.');
 
-    // Für den Alltag rufen wir ab jetzt standardmäßig heute und die nächsten Tage ab (oder hier flexibel anpassen)
-    const startDate = new Date('2026-09-02');
-    const endDate = new Date('2026-09-04');
+    // Dynamisch den Zeitraum berechnen: Von heute bis in 7 Tage
+    const startDate = new Date();
+    const endDate = new Date();
+    endDate.setDate(startDate.getDate() + 7);
 
-    console.log(`Rufe Stundenplan ab...`);
+    console.log(`Rufe Stundenplan ab von ${startDate.toISOString().split('T')[0]} bis ${endDate.toISOString().split('T')[0]}...`);
+    
     let timetables = [];
     try {
       timetables = await untis.getOwnTimetableForRange(startDate, endDate);
@@ -31,12 +33,11 @@ async function sync() {
     console.log(`${timetables.length} Gesamteinträge von WebUntis erhalten. Filtere nach Änderungen...`);
 
     for (const period of timetables) {
-      // Prüfen, ob die Stunde eine Änderung ist (Entfall, Vertretung, Raumänderung, Irregulär etc.)
       const isCancelled = period.code === 'cancelled' || period.stat === 'cancelled';
       const isIrregular = period.code === 'irregular' || period.stat === 'irregular';
-      const hasSubstText = period.lsttext && period.lsttext.trim() !== ''; // Vertretungstext vorhanden
+      const hasSubstText = period.lsttext && period.lsttext.trim() !== '';
 
-      // Wenn es eine ganz normale Stunde ohne Auffälligkeiten ist, überspringen wir sie
+      // Nur Änderungen berücksichtigen
       if (!isCancelled && !isIrregular && !hasSubstText) {
         continue;
       }
@@ -50,7 +51,6 @@ async function sync() {
         subject = period.su[0].longName || period.su[0].name;
       }
 
-      // Präfix je nach Art der Änderung
       if (isCancelled) {
         subject = '[ENTFALL] ' + subject;
       } else if (hasSubstText || isIrregular) {
@@ -79,7 +79,7 @@ async function sync() {
       });
     }
 
-    console.log('Nur die relevanten Änderungen wurden erfolgreich synchronisiert!');
+    console.log('Automatischer Sync erfolgreich abgeschlossen!');
     await untis.logout();
   } catch (error) {
     console.error('Fehler bei der Synchronisation:', error);
