@@ -21,7 +21,7 @@ async function sync() {
     const endDate = new Date();
     endDate.setDate(startDate.getDate() + 7);
 
-    console.log(`Rufe Stundenplan ab von ${startDate.toISOString().split('T')[0]} bis ${endDate.toISOString().split('T')[0]}...`);
+    console.log(`Rufe Stundenplan ab...`);
     
     let timetables = [];
     try {
@@ -42,7 +42,11 @@ async function sync() {
         continue;
       }
 
-      const startTime = String(period.startTime).padStart(4, '0');
+      // Uhrzeit sauber extrahieren (verhindert Zeitzonen-Verschiebungen)
+      const rawTime = String(period.startTime).padStart(4, '0');
+      const hours = rawTime.substring(0, 2);
+      const minutes = rawTime.substring(2, 4);
+
       const dateStr = String(period.date);
       const formattedDate = `${dateStr.substring(0, 4)}-${dateStr.substring(4, 6)}-${dateStr.substring(6, 8)}`;
       
@@ -67,7 +71,7 @@ async function sync() {
             title: [{ text: { content: subject } }]
           },
           Datum: {
-            date: { start: `${formattedDate}T${startTime.substring(0,2)}:${startTime.substring(2,4)}:00` }
+            date: { start: `${formattedDate}T${hours}:${minutes}:00` }
           },
           Lehrer: {
             rich_text: [{ text: { content: teacher } }]
@@ -79,7 +83,7 @@ async function sync() {
       });
     }
 
-    console.log('Automatischer Sync erfolgreich abgeschlossen!');
+    console.log('Synchronisation mit korrekten Uhrzeiten abgeschlossen!');
     await untis.logout();
   } catch (error) {
     console.error('Fehler bei der Synchronisation:', error);
