@@ -16,7 +16,6 @@ async function sync() {
     await untis.login();
     console.log('Erfolgreich bei WebUntis eingeloggt.');
 
-    // Dynamisch den Zeitraum berechnen: Von heute bis in 7 Tage
     const startDate = new Date();
     const endDate = new Date();
     endDate.setDate(startDate.getDate() + 7);
@@ -42,7 +41,6 @@ async function sync() {
         continue;
       }
 
-      // Uhrzeit sauber extrahieren (verhindert Zeitzonen-Verschiebungen)
       const rawTime = String(period.startTime).padStart(4, '0');
       const hours = rawTime.substring(0, 2);
       const minutes = rawTime.substring(2, 4);
@@ -55,14 +53,20 @@ async function sync() {
         subject = period.su[0].longName || period.su[0].name;
       }
 
+      let statusType = 'Änderung';
       if (isCancelled) {
         subject = '[ENTFALL] ' + subject;
+        statusType = 'Entfall';
       } else if (hasSubstText || isIrregular) {
-        subject = '[VERTRETUNG/ÄNDERUNG] ' + subject;
+        subject = '[VERTRETUNG] ' + subject;
+        statusType = 'Vertretung';
       }
 
       const teacher = period.te && period.te[0] ? period.te[0].name : '';
       const room = period.ro && period.ro[0] ? period.ro[0].name : '';
+      
+      // Hier holen wir den Vertretungstext / die Notiz der Lehrer ab (falls vorhanden)
+      const note = period.lsttext || '';
 
       await notion.pages.create({
         parent: { database_id: databaseId },
@@ -78,12 +82,21 @@ async function sync() {
           },
           Raum: {
             rich_text: [{ text: { content: room } }]
-          }
+          },
+          // Falls du die Spalten in Notion angelegt hast, werden sie hierbefüllt:
+          ...(databaseId && {
+            "Notiz / Info": {
+              rich_text: [{ text: { content: note } }]
+            },
+            "Typ": {
+              select: { name: statusType }
+            }
+          })
         }
       });
     }
 
-    console.log('Synchronisation mit korrekten Uhrzeiten abgeschlossen!');
+    console.log('Alle Attribute und Änderungen erfolgreich synchronisiert!');
     await untis.logout();
   } catch (error) {
     console.error('Fehler bei der Synchronisation:', error);
