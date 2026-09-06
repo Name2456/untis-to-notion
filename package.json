@@ -5,6 +5,6 @@
   "main": "index.js",
   "dependencies": {
     "@notionhq/client": "^2.2.15",
-    "webuntis": "^2.3.0"
+    "webuntis": "*"
   }
 }
