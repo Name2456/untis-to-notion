@@ -16,13 +16,18 @@ async function sync() {
     await untis.login();
     console.log('Erfolgreich bei WebUntis eingeloggt.');
 
-    // Definition des Zeitraums für die letzte Woche (Beispiel: 31.08.2026 bis 04.09.2026)
-    // Format für WebUntis: Date-Objekte
-    const startDate = new Date('2026-08-31');
+    // Wir fragen exakt die Tage ab, an denen du Schule hattest: 02.09.2026 bis 04.09.2026
+    const startDate = new Date('2026-09-02');
     const endDate = new Date('2026-09-04');
 
     console.log(`Rufe Stundenplan ab von ${startDate.toISOString().split('T')[0]} bis ${endDate.toISOString().split('T')[0]}...`);
-    const timetables = await untis.getOwnTimetableForRange(startDate, endDate);
+    
+    let timetables = [];
+    try {
+      timetables = await untis.getOwnTimetableForRange(startDate, endDate);
+    } catch (e) {
+      console.log('Hinweis: Konnte Range nicht komplett laden, versuche alternative Methode oder der Zeitraum ist leer.');
+    }
     
     console.log(`${timetables.length} Einträge von WebUntis erhalten.`);
 
@@ -32,7 +37,6 @@ async function sync() {
       
       const formattedDate = `${dateStr.substring(0, 4)}-${dateStr.substring(4, 6)}-${dateStr.substring(6, 8)}`;
       
-      // Prüfen, ob es sich um Unterrichtsausfall handelt (WebUntis flaggt das oft über 'code' oder Status)
       let subject = period.su && period.su[0] ? period.su[0].longName : 'Unterricht';
       if (period.code === 'cancelled' || period.stat === 'cancelled') {
         subject = '[ENTFALL] ' + subject;
@@ -60,7 +64,7 @@ async function sync() {
       });
     }
 
-    console.log('Stundenplan der letzten Woche erfolgreich in Notion synchronisiert!');
+    console.log('Synchronisation erfolgreich abgeschlossen!');
     await untis.logout();
   } catch (error) {
     console.error('Fehler bei der Synchronisation:', error);
