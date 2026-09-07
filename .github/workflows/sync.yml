@@ -3,6 +3,8 @@ name: Sync WebUntis to Notion
 on:
   schedule:
     - cron: '11 4,5,6 * * 1-5' # Mo-Fr um 6:11, 7:11, 8:11 Uhr MESZ
+    # Backup trigger 20 min later in case first is delayed/skipped
+    - cron: '31 4,5,6 * * 1-5'
   workflow_dispatch:
 
 jobs:
