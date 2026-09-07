@@ -169,13 +169,17 @@ function debugFieldSummary(periods) {
   console.log(`  Stunden mit Lehrer-/Raum-/Fachwechsel (orgid): ${orgCount}`);
 }
 
-// --- Notion: Alle Einträge löschen ---
+// --- Notion: Ignorierte Seiten verwalten ---
 
-async function deleteAllPages() {
-  console.log('Lösche existierende Einträge...');
+// Löscht alle nicht-ignorierten Seiten und sammelt die Untis IDs der ignorierten.
+// Ignorierte Seiten bleiben in der DB (mit „Ignorieren" angekreuzt), damit der Sync
+// weiß, dass er diese Stunden nicht neu anlegen soll.
+async function deleteNonIgnoredPages() {
+  console.log('Lösche existierende Einträge (außer ignorierte)...');
   let hasMore = true;
   let cursor = undefined;
-  let count = 0;
+  let deletedCount = 0;
+  const ignoredIds = new Set();
 
   while (hasMore) {
     const res = await notion.databases.query({
@@ -185,11 +189,26 @@ async function deleteAllPages() {
     });
 
     for (const page of res.results) {
-      try {
-        await notion.pages.update({ page_id: page.id, archived: true });
-        count++;
-      } catch (err) {
-        console.error(`Konnte Seite ${page.id} nicht archivieren:`, err.message);
+      const ignored = page.properties['Ignorieren']?.checkbox || false;
+      if (ignored) {
+        // Untis IDs von ignorierten Seiten sammeln
+        const idProp = page.properties['Untis ID'];
+        if (idProp?.rich_text) {
+          for (const t of idProp.rich_text) {
+            if (t.plain_text) {
+              for (const id of t.plain_text.split(',')) {
+                ignoredIds.add(id.trim());
+              }
+            }
+          }
+        }
+      } else {
+        try {
+          await notion.pages.update({ page_id: page.id, archived: true });
+          deletedCount++;
+        } catch (err) {
+          console.error(`Konnte Seite ${page.id} nicht archivieren:`, err.message);
+        }
       }
     }
 
@@ -197,7 +216,8 @@ async function deleteAllPages() {
     cursor = res.next_cursor;
   }
 
-  console.log(`${count} existierende Einträge gelöscht.`);
+  console.log(`${deletedCount} existierende Einträge gelöscht, ${ignoredIds.size} ignorierte IDs behalten.`);
+  return ignoredIds;
 }
 
 // --- Notion: Schema-Management ---
@@ -214,6 +234,21 @@ async function ensureUntisIdProperty() {
     }
   } catch (err) {
     console.error('Konnte "Untis ID" Property nicht hinzufügen:', err.message);
+  }
+}
+
+async function ensureIgnorierenProperty() {
+  try {
+    const db = await notion.databases.retrieve({ database_id: databaseId });
+    if (!db.properties['Ignorieren']) {
+      console.log('Füge "Ignorieren" Property zur Datenbank hinzu...');
+      await notion.databases.update({
+        database_id: databaseId,
+        properties: { 'Ignorieren': { checkbox: {} } },
+      });
+    }
+  } catch (err) {
+    console.error('Konnte "Ignorieren" Property nicht hinzufügen:', err.message);
   }
 }
 
@@ -320,13 +355,11 @@ async function sync() {
 
     console.log(`Rufe Stundenplan ab (heute bis +${DAYS_AHEAD} Tage)...`);
 
-    // Die Bibliothek fordert showLsText/showInfo/showSubstText/showStudentgroup/showBooking bereits selbst an.
     const timetables = await untis.getOwnTimetableForRange(startDate, endDate);
 
     console.log(`${timetables.length} Gesamteinträge erhalten.`);
     debugFieldSummary(timetables);
 
-    // Nur modifizierte/besondere Stunden, keine komplett normalen
     const changes = timetables.filter(isModified);
     console.log(`${changes.length} modifizierte Einträge gefunden.`);
 
@@ -335,19 +368,30 @@ async function sync() {
       console.log(`${changes.length} Einzelstunden zu ${merged.length} Einträgen zusammengefasst.`);
     }
 
-    // Erst NACH erfolgreichem Abruf löschen — bei Untis-Ausfall bleibt der alte Stand erhalten
-    await deleteAllPages();
+    // Properties sicherstellen
+    await ensureUntisIdProperty();
+    await ensureIgnorierenProperty();
 
-    if (merged.length === 0) {
-      console.log('Keine Änderungen — Sync abgeschlossen.');
+    // Erst NACH erfolgreichem Abruf löschen — bei Untis-Ausfall bleibt der alte Stand erhalten
+    // Ignorierte Seiten bleiben stehen, der Rest wird gelöscht.
+    const ignoredIds = await deleteNonIgnoredPages();
+
+    // Ignorierte Einträge herausfiltern
+    const filtered = merged.filter(p => {
+      const ids = p.ids || [p.id];
+      return !ids.some(id => ignoredIds.has(String(id)));
+    });
+
+    if (filtered.length === 0) {
+      console.log('Keine neuen Einträge (ignorierte herausgefiltert) — Sync abgeschlossen.');
       return;
     }
 
-    await ensureUntisIdProperty();
+    console.log(`${filtered.length} Einträge nach Filterung.`);
 
     const teacherNames = new Set();
     const roomNames = new Set();
-    for (const p of merged) {
+    for (const p of filtered) {
       if (p.te?.[0]?.name) teacherNames.add(p.te[0].name);
       if (p.ro?.[0]?.name) roomNames.add(p.ro[0].name);
     }
@@ -356,14 +400,13 @@ async function sync() {
 
     let created = 0, errors = 0;
 
-    for (const period of merged) {
+    for (const period of filtered) {
       try {
         const props = buildProperties(period);
         await notion.pages.create({ parent: { database_id: databaseId }, properties: props });
         created++;
         console.log(`  + ${formatDate(period.date)} ${formatTime(period.startTime)}–${formatTime(period.endTime)} ${props.Name.title[0].text.content} [${detectTypes(period).join(', ')}] ${buildNote(period)}`);
 
-        // Rate Limiting (~3 req/s)
         await new Promise(r => setTimeout(r, 350));
       } catch (err) {
         console.error(`Fehler bei Period ${period.id} (${formatDate(period.date)} ${formatTime(period.startTime)}):`, err.message);
