@@ -33,8 +33,6 @@ function isModified(period) {
   if (period.info && period.info.trim()) return true;
   // Non-standard activity type (exams, tests, etc.)
   if (period.activityType && period.activityType !== 'Unterricht') return true;
-  // Student group text (e.g. "A", "B" for split LK groups)
-  if (period.sg && period.sg.some(g => g && g.trim())) return true;
   return false;
 }
 
@@ -196,26 +194,26 @@ function buildProperties(period) {
   return props;
 }
 
-// --- Debug: Raw period data dump ---
+// --- Debug: Field summary across all periods ---
 
-function debugLogPeriods(periods, max) {
-  console.log('\n=== DEBUG: Raw period data (first ' + Math.min(max, periods.length) + ') ===');
-  for (let i = 0; i < Math.min(max, periods.length); i++) {
-    const p = periods[i];
-    console.log(`Period ${i}: ${JSON.stringify({
-      id: p.id,
-      date: p.date,
-      startTime: p.startTime,
-      code: p.code,
-      activityType: p.activityType,
-      substText: p.substText,
-      lsttext: p.lsttext,
-      info: p.info,
-      sg: p.sg,
-      su: p.su?.map(s => ({ name: s.name, longName: s.longName, alternateName: s.alternateName })),
-      te: p.te?.map(t => ({ name: t.name })),
-      ro: p.ro?.map(r => ({ name: r.name })),
-    })}`);
+function debugFieldSummary(periods) {
+  console.log('\n=== DEBUG: Field summary across all ' + periods.length + ' periods ===');
+  const fields = ['code', 'activityType', 'substText', 'lsttext', 'info', 'sg'];
+  for (const f of fields) {
+    const nonEmpty = periods.filter(p => p[f] !== undefined && p[f] !== null && p[f] !== '');
+    console.log(`  ${f}: ${nonEmpty.length}/${periods.length} non-empty`);
+    if (nonEmpty.length > 0 && nonEmpty.length <= 10) {
+      const vals = nonEmpty.map(p => `${formatDate(p.date)} ${formatTime(p.startTime)}: ${JSON.stringify(p[f])}`);
+      console.log(`    Values: ${vals.join(' | ')}`);
+    }
+  }
+  // Also check su names for any containing A or B
+  const withAorB = periods.filter(p => p.su?.some(s => (s.name || '').includes('A') || (s.name || '').includes('B') || (s.alternateName || '').includes('A') || (s.alternateName || '').includes('B')));
+  console.log(`  su with A/B in name: ${withAorB.length}/${periods.length}`);
+  if (withAorB.length > 0) {
+    for (const p of withAorB) {
+      console.log(`    ${formatDate(p.date)} ${formatTime(p.startTime)}: su=${JSON.stringify(p.su)}`);
+    }
   }
   console.log('=== END DEBUG ===\n');
 }
@@ -257,8 +255,8 @@ async function sync() {
 
     console.log(`${timetables.length} Gesamteinträge erhalten.`);
 
-    // Debug: dump raw data of first 5 periods
-    debugLogPeriods(timetables, 5);
+    // Debug: field summary
+    debugFieldSummary(timetables);
 
     // Only sync modified/special lessons, not completely regular ones
     const changes = timetables.filter(isModified);
