@@ -2,10 +2,18 @@ name: Sync WebUntis to Notion
 
 on:
   schedule:
-    - cron: '11 4,5,6 * * 1-5' # Mo-Fr um 6:11, 7:11, 8:11 Uhr MESZ
-    # Backup trigger 20 min later in case first is delayed/skipped
+    # Mo-Fr um 6:11, 7:11, 8:11 Uhr MESZ (UTC+2) — Minuten abseits der vollen Stunde (GitHub-Lastspitzen)
+    - cron: '11 4,5,6 * * 1-5'
+    # Backup-Trigger 20 Minuten später, falls der erste verzögert/übersprungen wird
     - cron: '31 4,5,6 * * 1-5'
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: untis-sync
+  cancel-in-progress: false
 
 jobs:
   sync:

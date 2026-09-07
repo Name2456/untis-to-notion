@@ -4,11 +4,22 @@ const { Client } = require('@notionhq/client');
 const notion = new Client({ auth: process.env.NOTION_TOKEN });
 const databaseId = process.env.NOTION_DATABASE_ID;
 
+const TIME_ZONE = 'Europe/Berlin';
+const DAYS_AHEAD = 7;
+
 // Notion Select-Farben für neue Optionen
 const COLORS = ['default', 'gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'];
 
 // Properties, deren Select-Optionen nicht automatisch angelegt werden konnten
 const failedSelectProps = new Set();
+
+// Felder, die bei JEDER Stunde vorkommen und daher KEIN Hinweis auf eine Änderung sind
+const REGULAR_KEYS = new Set(['id', 'date', 'startTime', 'endTime', 'kl', 'te', 'su', 'ro', 'lsnumber', 'activityType', 'sg', 'statflags']);
+
+// Text-Felder, die WebUntis liefern kann.
+// WICHTIG: Der Unterrichtstext ("Information zur Stunde" in der App) heißt in der API `lstext` (EIN t).
+// `lsttext` war ein Tippfehler im alten Code — wir prüfen zur Sicherheit beide Schreibweisen.
+const TEXT_KEYS = ['lstext', 'lsttext', 'info', 'substText', 'bkText', 'bkRemark'];
 
 // --- Hilfsfunktionen ---
 
@@ -22,48 +33,140 @@ function formatTime(timeNum) {
   return `${s.substring(0, 2)}:${s.substring(2, 4)}`;
 }
 
-// Check if a period has any modification or special content.
-// Excludes only completely regular lessons (no code, no text, no special activity).
+function toMinutes(timeNum) {
+  const s = String(timeNum).padStart(4, '0');
+  return parseInt(s.substring(0, 2), 10) * 60 + parseInt(s.substring(2, 4), 10);
+}
+
+function nonEmpty(v) {
+  if (v === undefined || v === null) return false;
+  if (typeof v === 'string') return v.trim().length > 0;
+  if (Array.isArray(v)) return v.length > 0;
+  return true;
+}
+
+// Alle Texte einer Stunde (Unterrichtstext, Info, Vertretungstext, Buchungstext)
+function getTexts(period) {
+  const out = [];
+  for (const key of TEXT_KEYS) {
+    if (nonEmpty(period[key])) out.push(String(period[key]).trim());
+  }
+  return [...new Set(out)];
+}
+
+// WebUntis markiert Vertretungen über orgid/orgname am Element (te = Lehrer, ro = Raum, su = Fach, kl = Klasse)
+function changedElements(period) {
+  const res = [];
+  for (const key of ['te', 'ro', 'su', 'kl']) {
+    for (const el of period[key] || []) {
+      if (el && (el.orgid !== undefined || el.orgname !== undefined)) {
+        res.push({ key, from: el.orgname || (el.orgid !== undefined ? String(el.orgid) : ''), to: el.name || el.longname || '' });
+      }
+    }
+  }
+  return res;
+}
+
+// Eine Stunde gilt als "modifiziert", wenn sie irgendetwas hat, was eine ganz normale Stunde nicht hat.
 function isModified(period) {
-  // Any status code (cancelled, irregular, or other)
-  if (period.code) return true;
-  // Any substitution/lesson/info text
-  if (period.substText && period.substText.trim()) return true;
-  if (period.lsttext && period.lsttext.trim()) return true;
-  if (period.info && period.info.trim()) return true;
-  // Non-standard activity type (exams, tests, etc.)
-  if (period.activityType && period.activityType !== 'Unterricht') return true;
+  if (nonEmpty(period.code)) return true;                                       // cancelled / irregular / sonstiges
+  if (getTexts(period).length > 0) return true;                                 // Unterrichtstext, Info, Vertretungstext ...
+  if (period.activityType && period.activityType !== 'Unterricht') return true; // Klausur, Exkursion, ...
+  if (changedElements(period).length > 0) return true;                          // Lehrer-/Raum-/Fachwechsel
+  // Generisch: jedes weitere, unbekannte, nicht-leere Feld zählt ebenfalls als Änderung
+  for (const [k, v] of Object.entries(period)) {
+    if (REGULAR_KEYS.has(k) || TEXT_KEYS.includes(k) || k === 'code') continue;
+    if (nonEmpty(v)) return true;
+  }
   return false;
 }
 
 function detectTypes(period) {
-  const types = [];
+  if (period.code === 'cancelled') return ['Entfall'];
 
-  if (period.code === 'cancelled') {
-    types.push('Entfall');
-    return types;
-  }
+  const types = new Set();
+  const changes = changedElements(period);
+  if (changes.some(c => c.key === 'te')) types.add('Lehreränderung');
+  if (changes.some(c => c.key === 'ro')) types.add('Raumwechsel');
+  if (changes.some(c => c.key === 'su')) types.add('Ersatz');
 
-  const text = `${period.substText || ''} ${period.info || ''} ${period.lsttext || ''}`.toLowerCase();
+  if (period.activityType && period.activityType !== 'Unterricht') types.add(period.activityType);
 
-  if (text.includes('raum')) types.push('Raumwechsel');
-  if (text.includes('vertret') || text.includes('lehrer')) types.push('Lehreränderung');
-  if (text.includes('ersatz')) types.push('Ersatz');
+  const text = getTexts(period).join(' ').toLowerCase();
+  if (/klausur|klassenarbeit|kursarbeit|lernkontrolle|prüfung|pruefung|\btest\b/.test(text)) types.add('Klausur');
+  if (/raum/.test(text)) types.add('Raumwechsel');
+  if (/vertret/.test(text)) types.add('Vertretung');
+  if (/ersatz/.test(text)) types.add('Ersatz');
+  if (/entf[aä]ll|ausfall|fällt aus|faellt aus/.test(text)) types.add('Entfall');
 
-  // Non-standard activity type (exam, test, etc.)
-  if (period.activityType && period.activityType !== 'Unterricht') {
-    types.push(period.activityType);
-  }
-
-  return types;
+  if (period.code === 'irregular' && types.size === 0) types.add('Vertretung');
+  if (types.size === 0) types.add('Info'); // z.B. nur Unterrichtstext wie "A" / "B"
+  return [...types];
 }
 
 function buildNote(period) {
-  const parts = [];
-  if (period.substText) parts.push(period.substText);
-  if (period.lsttext) parts.push(period.lsttext);
-  if (period.info) parts.push(period.info);
-  return parts.join(' | ');
+  const parts = getTexts(period);
+  for (const c of changedElements(period)) {
+    const label = c.key === 'te' ? 'Lehrer' : c.key === 'ro' ? 'Raum' : c.key === 'su' ? 'Fach' : 'Klasse';
+    parts.push(`${label}: ${c.from || '?'} → ${c.to || '?'}`);
+  }
+  if (period.code === 'cancelled') parts.unshift('Entfall');
+  return parts.join(' | ').slice(0, 1900);
+}
+
+// Doppelstunden zusammenfassen: gleiche Stunde (Fach/Lehrer/Raum/Texte/Code) direkt hintereinander (max. 15 Min. Pause)
+function mergeKey(p) {
+  return [
+    p.date,
+    p.lsnumber ?? '',
+    p.code || '',
+    (p.su || []).map(s => s.name).join(','),
+    (p.te || []).map(t => t.name).join(','),
+    (p.ro || []).map(r => r.name).join(','),
+    getTexts(p).join('|'),
+    p.activityType || '',
+  ].join('#');
+}
+
+function mergeConsecutive(periods) {
+  const sorted = [...periods].sort((a, b) => a.date - b.date || a.startTime - b.startTime);
+  const merged = [];
+  for (const p of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && mergeKey(last) === mergeKey(p)) {
+      const gap = toMinutes(p.startTime) - toMinutes(last.endTime);
+      if (gap >= 0 && gap <= 15) {
+        last.endTime = p.endTime;
+        last.ids.push(p.id);
+        continue;
+      }
+    }
+    merged.push({ ...p, ids: [p.id] });
+  }
+  return merged;
+}
+
+// --- Debug: Welche Felder liefert WebUntis überhaupt? ---
+
+function debugFieldSummary(periods) {
+  const counts = {};
+  const samples = {};
+  let orgCount = 0;
+  for (const p of periods) {
+    for (const [k, v] of Object.entries(p)) {
+      if (!nonEmpty(v)) continue;
+      counts[k] = (counts[k] || 0) + 1;
+      if (!REGULAR_KEYS.has(k)) {
+        (samples[k] = samples[k] || new Set()).add(typeof v === 'string' ? v : JSON.stringify(v));
+      }
+    }
+    if (changedElements(p).length > 0) orgCount++;
+  }
+  console.log(`Feld-Übersicht (${periods.length} Stunden): ` + Object.entries(counts).map(([k, c]) => `${k}=${c}`).join(', '));
+  for (const [k, s] of Object.entries(samples)) {
+    console.log(`  ${k}: ${[...s].slice(0, 10).join(' / ')}`);
+  }
+  console.log(`  Stunden mit Lehrer-/Raum-/Fachwechsel (orgid): ${orgCount}`);
 }
 
 // --- Notion: Alle Einträge löschen ---
@@ -151,26 +254,30 @@ async function ensureSelectOptions(propertyName, names) {
 // --- Notion: Page Properties bauen ---
 
 function buildProperties(period) {
-  const timeStr = formatTime(period.startTime);
   const dateStr = formatDate(period.date);
-  const rawTime = String(period.startTime).padStart(4, '0');
+  const startStr = formatTime(period.startTime);
+  const endStr = formatTime(period.endTime);
 
-  let subject = 'Unterricht';
-  if (period.su?.[0]) {
-    subject = period.su[0].longName || period.su[0].name || 'Unterricht';
-  }
+  // API liefert `longname` (klein geschrieben), nicht `longName`
+  const subj = period.su?.[0];
+  const subject = (subj && (subj.longname || subj.longName || subj.name)) || 'Unterricht';
 
   const teacher = period.te?.[0]?.name || '';
   const room = period.ro?.[0]?.name || '';
   const note = buildNote(period);
   const types = detectTypes(period);
+  const ids = period.ids || [period.id];
 
   const props = {
     Name: {
-      title: [{ text: { content: `${subject} (${timeStr})` } }],
+      title: [{ text: { content: `${subject} (${startStr}–${endStr})` } }],
     },
     Datum: {
-      date: { start: `${dateStr}T${rawTime.substring(0, 2)}:${rawTime.substring(2, 4)}:00` },
+      date: {
+        start: `${dateStr}T${startStr}:00`,
+        end: `${dateStr}T${endStr}:00`,
+        time_zone: TIME_ZONE,
+      },
     },
     Lehrer: {
       select: (teacher && !failedSelectProps.has('Lehrer')) ? { name: teacher } : null,
@@ -179,43 +286,18 @@ function buildProperties(period) {
       select: (room && !failedSelectProps.has('Raum')) ? { name: room } : null,
     },
     'Notiz / Info': {
-      rich_text: [{ text: { content: note } }],
+      rich_text: note ? [{ text: { content: note } }] : [],
     },
     'Untis ID': {
-      rich_text: [{ text: { content: String(period.id) } }],
+      rich_text: [{ text: { content: ids.join(',') } }],
     },
   };
 
-  // Only set Typ if there are actual changes (Entfall, Vertretung, etc.)
   if (types.length > 0) {
     props.Typ = { multi_select: types.map(t => ({ name: t })) };
   }
 
   return props;
-}
-
-// --- Debug: Field summary across all periods ---
-
-function debugFieldSummary(periods) {
-  console.log('\n=== DEBUG: Field summary across all ' + periods.length + ' periods ===');
-  const fields = ['code', 'activityType', 'substText', 'lsttext', 'info', 'sg'];
-  for (const f of fields) {
-    const nonEmpty = periods.filter(p => p[f] !== undefined && p[f] !== null && p[f] !== '');
-    console.log(`  ${f}: ${nonEmpty.length}/${periods.length} non-empty`);
-    if (nonEmpty.length > 0 && nonEmpty.length <= 10) {
-      const vals = nonEmpty.map(p => `${formatDate(p.date)} ${formatTime(p.startTime)}: ${JSON.stringify(p[f])}`);
-      console.log(`    Values: ${vals.join(' | ')}`);
-    }
-  }
-  // Also check su names for any containing A or B
-  const withAorB = periods.filter(p => p.su?.some(s => (s.name || '').includes('A') || (s.name || '').includes('B') || (s.alternateName || '').includes('A') || (s.alternateName || '').includes('B')));
-  console.log(`  su with A/B in name: ${withAorB.length}/${periods.length}`);
-  if (withAorB.length > 0) {
-    for (const p of withAorB) {
-      console.log(`    ${formatDate(p.date)} ${formatTime(p.startTime)}: su=${JSON.stringify(p.su)}`);
-    }
-  }
-  console.log('=== END DEBUG ===\n');
 }
 
 // --- Main ---
@@ -232,49 +314,40 @@ async function sync() {
     await untis.login();
     console.log('Erfolgreich bei WebUntis eingeloggt.');
 
-    // Alle existierenden Einträge löschen vor dem Sync
-    await deleteAllPages();
-
     const startDate = new Date();
     const endDate = new Date();
-    endDate.setDate(startDate.getDate() + 7);
+    endDate.setDate(startDate.getDate() + DAYS_AHEAD);
 
-    console.log('Rufe Stundenplan ab (heute bis +7 Tage)...');
+    console.log(`Rufe Stundenplan ab (heute bis +${DAYS_AHEAD} Tage)...`);
 
-    let timetables = [];
-    try {
-      timetables = await untis.getOwnTimetableForRange(startDate, endDate, {
-        showInfo: true,
-        showSubstText: true,
-        showLsText: true,
-      });
-    } catch (e) {
-      console.error('Konnte Stundenplan nicht laden:', e.message);
-      throw e;
-    }
+    // Die Bibliothek fordert showLsText/showInfo/showSubstText/showStudentgroup/showBooking bereits selbst an.
+    const timetables = await untis.getOwnTimetableForRange(startDate, endDate);
 
     console.log(`${timetables.length} Gesamteinträge erhalten.`);
-
-    // Debug: field summary
     debugFieldSummary(timetables);
 
-    // Only sync modified/special lessons, not completely regular ones
+    // Nur modifizierte/besondere Stunden, keine komplett normalen
     const changes = timetables.filter(isModified);
-
     console.log(`${changes.length} modifizierte Einträge gefunden.`);
 
-    if (changes.length === 0) {
+    const merged = mergeConsecutive(changes);
+    if (merged.length !== changes.length) {
+      console.log(`${changes.length} Einzelstunden zu ${merged.length} Einträgen zusammengefasst.`);
+    }
+
+    // Erst NACH erfolgreichem Abruf löschen — bei Untis-Ausfall bleibt der alte Stand erhalten
+    await deleteAllPages();
+
+    if (merged.length === 0) {
       console.log('Keine Änderungen — Sync abgeschlossen.');
       return;
     }
 
-    // Schema vorbereiten
     await ensureUntisIdProperty();
 
-    // Select-Optionen für Lehrer und Raum sicherstellen
     const teacherNames = new Set();
     const roomNames = new Set();
-    for (const p of changes) {
+    for (const p of merged) {
       if (p.te?.[0]?.name) teacherNames.add(p.te[0].name);
       if (p.ro?.[0]?.name) roomNames.add(p.ro[0].name);
     }
@@ -283,11 +356,12 @@ async function sync() {
 
     let created = 0, errors = 0;
 
-    for (const period of changes) {
+    for (const period of merged) {
       try {
         const props = buildProperties(period);
         await notion.pages.create({ parent: { database_id: databaseId }, properties: props });
         created++;
+        console.log(`  + ${formatDate(period.date)} ${formatTime(period.startTime)}–${formatTime(period.endTime)} ${props.Name.title[0].text.content} [${detectTypes(period).join(', ')}] ${buildNote(period)}`);
 
         // Rate Limiting (~3 req/s)
         await new Promise(r => setTimeout(r, 350));
@@ -300,7 +374,7 @@ async function sync() {
     console.log(`\nSync abgeschlossen: ${created} erstellt, ${errors} Fehler.`);
   } catch (error) {
     console.error('Fehler bei der Synchronisation:', error);
-    process.exit(1);
+    process.exitCode = 1;
   } finally {
     try {
       await untis.logout();
