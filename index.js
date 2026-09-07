@@ -33,6 +33,8 @@ function isModified(period) {
   if (period.info && period.info.trim()) return true;
   // Non-standard activity type (exams, tests, etc.)
   if (period.activityType && period.activityType !== 'Unterricht') return true;
+  // Student group text (e.g. "A", "B" for split LK groups)
+  if (period.sg && period.sg.some(g => g && g.trim())) return true;
   return false;
 }
 
@@ -194,6 +196,30 @@ function buildProperties(period) {
   return props;
 }
 
+// --- Debug: Raw period data dump ---
+
+function debugLogPeriods(periods, max) {
+  console.log('\n=== DEBUG: Raw period data (first ' + Math.min(max, periods.length) + ') ===');
+  for (let i = 0; i < Math.min(max, periods.length); i++) {
+    const p = periods[i];
+    console.log(`Period ${i}: ${JSON.stringify({
+      id: p.id,
+      date: p.date,
+      startTime: p.startTime,
+      code: p.code,
+      activityType: p.activityType,
+      substText: p.substText,
+      lsttext: p.lsttext,
+      info: p.info,
+      sg: p.sg,
+      su: p.su?.map(s => ({ name: s.name, longName: s.longName, alternateName: s.alternateName })),
+      te: p.te?.map(t => ({ name: t.name })),
+      ro: p.ro?.map(r => ({ name: r.name })),
+    })}`);
+  }
+  console.log('=== END DEBUG ===\n');
+}
+
 // --- Main ---
 
 async function sync() {
@@ -229,7 +255,10 @@ async function sync() {
       throw e;
     }
 
-    console.log(`${timetables.length} Gesamteinträge erhalten. Filtere nach Änderungen...`);
+    console.log(`${timetables.length} Gesamteinträge erhalten.`);
+
+    // Debug: dump raw data of first 5 periods
+    debugLogPeriods(timetables, 5);
 
     // Only sync modified/special lessons, not completely regular ones
     const changes = timetables.filter(isModified);
