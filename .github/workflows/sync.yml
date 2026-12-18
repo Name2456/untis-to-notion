@@ -1,11 +1,8 @@
 name: Sync WebUntis to Notion
 
 on:
-  schedule:
-    # Mo-Fr um 6:11, 7:11, 8:11 Uhr MESZ (UTC+2) — Minuten abseits der vollen Stunde (GitHub-Lastspitzen)
-    - cron: '11 4,5,6 * * 1-5'
-    # Backup-Trigger 20 Minuten später, falls der erste verzögert/übersprungen wird
-    - cron: '31 4,5,6 * * 1-5'
+  # Gestartet vom Cloudflare Worker "schul-sync" (siehe README, Abschnitt Zeitplan).
+  # Kein schedule: GitHubs Zeitplan kommt oft Stunden zu spät.
   workflow_dispatch:
 
 permissions:
