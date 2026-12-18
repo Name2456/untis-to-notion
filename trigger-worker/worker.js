@@ -4,7 +4,7 @@
 // Cron Trigger: "*/30 * * * *" (UTC). Der Worker rechnet in deutscher Zeit
 // (Europe/Berlin, Sommer-/Winterzeit automatisch) und entscheidet pro Slot,
 // welche Repos gestartet werden.
-// Secret: GITHUB_TOKEN (fine-grained, nur untis-to-notion + iserv-to-notion,
+// Secret: GITHUB_TOKEN (fine-grained, nur untis-, iserv- und moodle-to-notion,
 // Permission "Actions: Read and write").
 
 const OWNER = "Name2456";
@@ -26,6 +26,10 @@ const SCHEDULES = {
     if (werktag && h >= 7 && (h < 21 || (h === 21 && m === 0))) return true; // 7:00–21:00
     if ((wd === 0 || wd === 6) && m === 0 && (h === 9 || h === 18)) return true;
     return false;
+  },
+  "moodle-to-notion": ({ wd, h, m }) => {
+    const werktag = wd >= 1 && wd <= 5;
+    return werktag && m === 0 && (h === 8 || h === 12 || h === 16); // Mo–Fr 8:00, 12:00, 16:00
   },
 };
 

@@ -37,4 +37,4 @@ Der Workflow hat keinen GitHub-`schedule` mehr, weil der oft Stunden zu spät ka
 - **Mo–Fr:** 6:00, 6:30, 7:00, 7:30, dann stündlich 8:00–18:00 und 20:00
 - **So:** 18:00 und 20:00
 
-Derselbe Worker startet auch [iserv-to-notion](https://github.com/Name2456/iserv-to-notion). Er braucht das Secret `GITHUB_TOKEN`: ein fine-grained Token nur für diese beiden Repos mit der Permission *Actions: Read and write*. Manuell starten geht weiterhin unter *Actions → Run workflow*.
+Derselbe Worker startet auch [iserv-to-notion](https://github.com/Name2456/iserv-to-notion) und [moodle-to-notion](https://github.com/Name2456/moodle-to-notion) (Mo–Fr 8:00, 12:00, 16:00). Er braucht das Secret `GITHUB_TOKEN`: ein fine-grained Token nur für diese drei Repos mit der Permission *Actions: Read and write*. Manuell starten geht weiterhin unter *Actions → Run workflow*.
