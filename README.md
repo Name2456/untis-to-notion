@@ -30,6 +30,11 @@ Die Datenbank muss folgende Properties haben:
 
 Das Script legt automatisch eine zusätzliche `Untis ID` Property (rich_text) an, die für Deduplizierung genutzt wird.
 
-### Schedule
+### Zeitplan
 
-Läuft Mo-Fr um 4:00, 5:00 und 6:00 UTC (≈ 6-8 Uhr MESZ) via GitHub Actions. Manueller Trigger via `workflow_dispatch`.
+Der Workflow hat keinen GitHub-`schedule` mehr, weil der oft Stunden zu spät kam oder ausfiel. Gestartet wird er vom Cloudflare Worker **schul-sync** (Code: [`trigger-worker/worker.js`](trigger-worker/worker.js)). Der Worker läuft alle 30 Minuten, rechnet in deutscher Zeit (Sommer-/Winterzeit automatisch) und startet den Workflow per `workflow_dispatch` auf `main`:
+
+- **Mo–Fr:** 6:00, 6:30, 7:00, 7:30, dann stündlich 8:00–18:00 und 20:00
+- **So:** 18:00 und 20:00
+
+Derselbe Worker startet auch [iserv-to-notion](https://github.com/Name2456/iserv-to-notion) und [moodle-to-notion](https://github.com/Name2456/moodle-to-notion) (Mo–Fr 8:00, 12:00, 16:00). Er braucht das Secret `GITHUB_TOKEN`: ein fine-grained Token nur für diese drei Repos mit der Permission *Actions: Read and write*. Manuell starten geht weiterhin unter *Actions → Run workflow*.
