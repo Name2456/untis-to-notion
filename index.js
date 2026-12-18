@@ -23,6 +23,31 @@ const TEXT_KEYS = ['lstext', 'lsttext', 'info', 'substText', 'bkText', 'bkRemark
 
 // --- Hilfsfunktionen ---
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Kurze Aussetzer (WebUntis setzt die Verbindung zurück, Notion 429/5xx, Timeouts)
+// sollen nicht den ganzen Lauf scheitern lassen. Falsches Passwort o. Ä. scheitert sofort.
+const TRANSIENT = /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|EPIPE|socket hang up|timeout|rate_limited|service_unavailable|internal_server_error|conflict_error|status code 5\d\d|status code 429/i;
+
+function isTransient(err) {
+  const status = err?.status ?? err?.response?.status;
+  if (status === 429 || status === 409 || status >= 500) return true;
+  return TRANSIENT.test(String(err?.code || '')) || TRANSIENT.test(String(err?.message || ''));
+}
+
+async function retry(label, fn, attempts = 4) {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (i >= attempts || !isTransient(err)) throw err;
+      const wait = 5000 * i;
+      console.log(`${label}: ${err.code || err.status || err.message} – neuer Versuch in ${wait / 1000}s (${i}/${attempts - 1})`);
+      await sleep(wait);
+    }
+  }
+}
+
 function formatDate(dateNum) {
   const s = String(dateNum);
   return `${s.substring(0, 4)}-${s.substring(4, 6)}-${s.substring(6, 8)}`;
@@ -169,68 +194,62 @@ function debugFieldSummary(periods) {
   console.log(`  Stunden mit Lehrer-/Raum-/Fachwechsel (orgid): ${orgCount}`);
 }
 
-// --- Notion: Ignorierte Seiten verwalten ---
+// --- Notion: vorhandene Einträge lesen ---
 
-// Löscht alle nicht-ignorierten Seiten und sammelt die Untis IDs der ignorierten.
-// Ignorierte Seiten bleiben in der DB (mit „Ignorieren" angekreuzt), damit der Sync
-// weiß, dass er diese Stunden nicht neu anlegen soll.
-async function deleteNonIgnoredPages() {
-  console.log('Lösche existierende Einträge (außer ignorierte)...');
-  let hasMore = true;
-  let cursor = undefined;
-  let deletedCount = 0;
+// Liest alle Seiten der Datenbank. Seiten mit angekreuztem „Ignorieren" bleiben unangetastet;
+// ihre Untis IDs werden gesammelt, damit diese Stunden nicht neu angelegt werden.
+// Alle anderen Seiten werden über ihre Untis ID wiedererkannt und später aktualisiert
+// statt gelöscht und neu angelegt — so ist die Tabelle nie zwischendurch leer.
+async function loadExistingPages() {
   const ignoredIds = new Set();
+  const byKey = new Map();
+  const duplicates = [];
+  let cursor;
 
-  while (hasMore) {
-    const res = await notion.databases.query({
+  do {
+    const res = await retry('Notion', () => notion.databases.query({
       database_id: databaseId,
       start_cursor: cursor,
       page_size: 100,
-    });
+    }));
 
     for (const page of res.results) {
-      const ignored = page.properties['Ignorieren']?.checkbox || false;
-      if (ignored) {
-        // Untis IDs von ignorierten Seiten sammeln
-        const idProp = page.properties['Untis ID'];
-        if (idProp?.rich_text) {
-          for (const t of idProp.rich_text) {
-            if (t.plain_text) {
-              for (const id of t.plain_text.split(',')) {
-                ignoredIds.add(id.trim());
-              }
-            }
-          }
-        }
+      const key = (page.properties['Untis ID']?.rich_text || []).map(t => t.plain_text).join('').trim();
+      if (page.properties['Ignorieren']?.checkbox) {
+        for (const id of key.split(',')) if (id.trim()) ignoredIds.add(id.trim());
+      } else if (!key || byKey.has(key)) {
+        duplicates.push(page.id);
       } else {
-        try {
-          await notion.pages.update({ page_id: page.id, archived: true });
-          deletedCount++;
-        } catch (err) {
-          console.error(`Konnte Seite ${page.id} nicht archivieren:`, err.message);
-        }
+        byKey.set(key, page.id);
       }
     }
+    cursor = res.has_more ? res.next_cursor : undefined;
+  } while (cursor);
 
-    hasMore = res.has_more;
-    cursor = res.next_cursor;
+  return { ignoredIds, byKey, duplicates };
+}
+
+async function archivePage(pageId) {
+  try {
+    await retry('Notion', () => notion.pages.update({ page_id: pageId, archived: true }));
+    return true;
+  } catch (err) {
+    console.error(`Konnte Seite ${pageId} nicht archivieren:`, err.message);
+    return false;
   }
-
-  console.log(`${deletedCount} existierende Einträge gelöscht, ${ignoredIds.size} ignorierte IDs behalten.`);
-  return ignoredIds;
 }
 
 // --- Notion: Schema-Management ---
 
 async function ensureUntisIdProperty() {
   try {
-    const db = await notion.databases.retrieve({ database_id: databaseId });
+    const db = await retry('Notion', () => notion.databases.retrieve({ database_id: databaseId }));
     if (!db.properties['Untis ID']) {
       console.log('Füge "Untis ID" Property zur Datenbank hinzu...');
-      await notion.databases.update({
+      await retry('Notion', () => notion.databases.update({
         database_id: databaseId,
         properties: { 'Untis ID': { rich_text: {} } },
-      });
+      }));
     }
   } catch (err) {
     console.error('Konnte "Untis ID" Property nicht hinzufügen:', err.message);
@@ -239,13 +258,13 @@ async function ensureUntisIdProperty() {
 
 async function ensureIgnorierenProperty() {
   try {
-    const db = await notion.databases.retrieve({ database_id: databaseId });
+    const db = await retry('Notion', () => notion.databases.retrieve({ database_id: databaseId }));
     if (!db.properties['Ignorieren']) {
       console.log('Füge "Ignorieren" Property zur Datenbank hinzu...');
-      await notion.databases.update({
+      await retry('Notion', () => notion.databases.update({
         database_id: databaseId,
         properties: { 'Ignorieren': { checkbox: {} } },
-      });
+      }));
     }
   } catch (err) {
     console.error('Konnte "Ignorieren" Property nicht hinzufügen:', err.message);
@@ -256,7 +275,7 @@ async function ensureSelectOptions(propertyName, names) {
   if (!names || names.length === 0) return;
 
   try {
-    const db = await notion.databases.retrieve({ database_id: databaseId });
+    const db = await retry('Notion', () => notion.databases.retrieve({ database_id: databaseId }));
     const prop = db.properties[propertyName];
 
     if (!prop || prop.type !== 'select') return;
@@ -276,10 +295,10 @@ async function ensureSelectOptions(propertyName, names) {
       })),
     ];
 
-    await notion.databases.update({
+    await retry('Notion', () => notion.databases.update({
       database_id: databaseId,
       properties: { [propertyName]: { select: { options: allOptions } } },
-    });
+    }));
   } catch (err) {
     console.error(`Konnte Select-Optionen für "${propertyName}" nicht aktualisieren:`, err.message);
     failedSelectProps.add(propertyName);
@@ -346,16 +365,21 @@ async function sync() {
   );
 
   try {
-    await untis.login();
-    console.log('Erfolgreich bei WebUntis eingeloggt.');
-
     const startDate = new Date();
     const endDate = new Date();
     endDate.setDate(startDate.getDate() + DAYS_AHEAD);
 
     console.log(`Rufe Stundenplan ab (heute bis +${DAYS_AHEAD} Tage)...`);
 
-    const timetables = await untis.getOwnTimetableForRange(startDate, endDate);
+    // Login und Abruf zusammen wiederholen: nach einem Verbindungsabbruch ist auch die Sitzung weg
+    const timetables = await retry('WebUntis', async () => {
+      await untis.login();
+      try {
+        return await untis.getOwnTimetableForRange(startDate, endDate);
+      } finally {
+        try { await untis.logout(); } catch {}
+      }
+    });
 
     console.log(`${timetables.length} Gesamteinträge erhalten.`);
     debugFieldSummary(timetables);
@@ -372,9 +396,8 @@ async function sync() {
     await ensureUntisIdProperty();
     await ensureIgnorierenProperty();
 
-    // Erst NACH erfolgreichem Abruf löschen — bei Untis-Ausfall bleibt der alte Stand erhalten
-    // Ignorierte Seiten bleiben stehen, der Rest wird gelöscht.
-    const ignoredIds = await deleteNonIgnoredPages();
+    // Vorhandene Einträge lesen (nichts wird vorab gelöscht)
+    const { ignoredIds, byKey, duplicates } = await loadExistingPages();
 
     // Ignorierte Einträge herausfiltern
     const filtered = merged.filter(p => {
@@ -382,12 +405,7 @@ async function sync() {
       return !ids.some(id => ignoredIds.has(String(id)));
     });
 
-    if (filtered.length === 0) {
-      console.log('Keine neuen Einträge (ignorierte herausgefiltert) — Sync abgeschlossen.');
-      return;
-    }
-
-    console.log(`${filtered.length} Einträge nach Filterung.`);
+    console.log(`${filtered.length} Einträge nach Filterung, ${byKey.size} bereits in Notion, ${ignoredIds.size} ignorierte IDs.`);
 
     const teacherNames = new Set();
     const roomNames = new Set();
@@ -398,31 +416,41 @@ async function sync() {
     await ensureSelectOptions('Lehrer', [...teacherNames]);
     await ensureSelectOptions('Raum', [...roomNames]);
 
-    let created = 0, errors = 0;
+    let created = 0, updated = 0, archived = 0, errors = 0;
+    const seen = new Set();
 
     for (const period of filtered) {
+      const key = (period.ids || [period.id]).join(',');
+      seen.add(key);
       try {
         const props = buildProperties(period);
-        await notion.pages.create({ parent: { database_id: databaseId }, properties: props });
-        created++;
-        console.log(`  + ${formatDate(period.date)} ${formatTime(period.startTime)}–${formatTime(period.endTime)} ${props.Name.title[0].text.content} [${detectTypes(period).join(', ')}] ${buildNote(period)}`);
-
-        await new Promise(r => setTimeout(r, 350));
+        const pageId = byKey.get(key);
+        if (pageId) {
+          await retry('Notion', () => notion.pages.update({ page_id: pageId, properties: props }));
+          updated++;
+        } else {
+          await retry('Notion', () => notion.pages.create({ parent: { database_id: databaseId }, properties: props }));
+          created++;
+          console.log(`  + ${formatDate(period.date)} ${formatTime(period.startTime)}–${formatTime(period.endTime)} ${props.Name.title[0].text.content} [${detectTypes(period).join(', ')}] ${buildNote(period)}`);
+        }
+        await sleep(350);
       } catch (err) {
         console.error(`Fehler bei Period ${period.id} (${formatDate(period.date)} ${formatTime(period.startTime)}):`, err.message);
         errors++;
       }
     }
 
-    console.log(`\nSync abgeschlossen: ${created} erstellt, ${errors} Fehler.`);
+    // Was Untis nicht mehr meldet (vorbei oder zurückgenommen), wird archiviert
+    const stale = [...duplicates, ...[...byKey].filter(([key]) => !seen.has(key)).map(([, id]) => id)];
+    for (const pageId of stale) {
+      if (await archivePage(pageId)) archived++; else errors++;
+    }
+
+    console.log(`\nSync abgeschlossen: ${created} neu, ${updated} aktualisiert, ${archived} entfernt, ${errors} Fehler.`);
+    if (errors > 0) process.exitCode = 1;
   } catch (error) {
     console.error('Fehler bei der Synchronisation:', error);
     process.exitCode = 1;
-  } finally {
-    try {
-      await untis.logout();
-      console.log('Bei WebUntis ausgeloggt.');
-    } catch {}
   }
 }
 
