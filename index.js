@@ -111,7 +111,10 @@ function detectTypes(period) {
 
   const types = new Set();
   const changes = changedElements(period);
-  if (changes.some(c => c.key === 'te')) types.add('Lehreränderung');
+  // Lehrer "---" (oder leer) heißt: keine Lehrkraft da -> eigenverantwortliches Arbeiten, kein Lehrerwechsel
+  const noTeacher = c => c.key === 'te' && (!c.to || /^-+$/.test(c.to.trim()));
+  if (changes.some(noTeacher)) types.add('EVA/EVA-HA');
+  if (changes.some(c => c.key === 'te' && !noTeacher(c))) types.add('Lehreränderung');
   if (changes.some(c => c.key === 'ro')) types.add('Raumwechsel');
   if (changes.some(c => c.key === 'su')) types.add('Ersatz');
 
@@ -119,6 +122,7 @@ function detectTypes(period) {
 
   const text = getTexts(period).join(' ').toLowerCase();
   if (/klausur|klassenarbeit|kursarbeit|lernkontrolle|prüfung|pruefung|\btest\b/.test(text)) types.add('Klausur');
+  if (/\beva\b|eva-ha|eigenverantwort/.test(text)) types.add('EVA/EVA-HA');
   if (/raum/.test(text)) types.add('Raumwechsel');
   if (/vertret/.test(text)) types.add('Vertretung');
   if (/ersatz/.test(text)) types.add('Ersatz');
