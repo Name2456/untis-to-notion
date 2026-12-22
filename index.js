@@ -35,13 +35,13 @@ function isTransient(err) {
   return TRANSIENT.test(String(err?.code || '')) || TRANSIENT.test(String(err?.message || ''));
 }
 
-async function retry(label, fn, attempts = 4) {
+async function retry(label, fn, attempts = 4, baseWait = 5000) {
   for (let i = 1; ; i++) {
     try {
       return await fn();
     } catch (err) {
       if (i >= attempts || !isTransient(err)) throw err;
-      const wait = 5000 * i;
+      const wait = baseWait * i;
       console.log(`${label}: ${err.code || err.status || err.message} – neuer Versuch in ${wait / 1000}s (${i}/${attempts - 1})`);
       await sleep(wait);
     }
@@ -375,15 +375,25 @@ async function sync() {
 
     console.log(`Rufe Stundenplan ab (heute bis +${DAYS_AHEAD} Tage)...`);
 
-    // Login und Abruf zusammen wiederholen: nach einem Verbindungsabbruch ist auch die Sitzung weg
-    const timetables = await retry('WebUntis', async () => {
-      await untis.login();
-      try {
-        return await untis.getOwnTimetableForRange(startDate, endDate);
-      } finally {
-        try { await untis.logout(); } catch {}
-      }
-    });
+    // Login und Abruf zusammen wiederholen: nach einem Verbindungsabbruch ist auch die Sitzung weg.
+    // WebUntis fällt gern für ein paar Minuten aus, daher länger warten (15/30/45/60 s).
+    let timetables;
+    try {
+      timetables = await retry('WebUntis', async () => {
+        await untis.login();
+        try {
+          return await untis.getOwnTimetableForRange(startDate, endDate);
+        } finally {
+          try { await untis.logout(); } catch {}
+        }
+      }, 5, 15000);
+    } catch (err) {
+      if (!isTransient(err)) throw err;
+      // Ausfall bei WebUntis, nicht bei uns: kein roter Lauf (und keine Fehler-Mail),
+      // der nächste Lauf in 30–60 Minuten holt alles nach. Falsches Passwort o. Ä. scheitert weiter.
+      console.log(`::warning::WebUntis nicht erreichbar (${err.code || err.status || err.message}). Übersprungen, der nächste Lauf holt es nach.`);
+      return;
+    }
 
     console.log(`${timetables.length} Gesamteinträge erhalten.`);
     debugFieldSummary(timetables);
@@ -453,7 +463,9 @@ async function sync() {
     console.log(`\nSync abgeschlossen: ${created} neu, ${updated} aktualisiert, ${archived} entfernt, ${errors} Fehler.`);
     if (errors > 0) process.exitCode = 1;
   } catch (error) {
-    console.error('Fehler bei der Synchronisation:', error);
+    // Bei Netzwerkfehlern nur Code und Meldung ausgeben: das volle Fehlerobjekt enthält die
+    // ganze Anfrage samt Zugangsdaten, und das Log dieses öffentlichen Repos ist für alle lesbar.
+    console.error('Fehler bei der Synchronisation:', error?.isAxiosError ? `${error.code || ''} ${error.message}`.trim() : error);
     process.exitCode = 1;
   }
 }
